@@ -68,7 +68,16 @@ fn split_cn_and_key(value: &str) -> Result<(String, String)> {
 
     if let Some((cn, path)) = value.rsplit_once(':') {
         ensure!(!cn.is_empty() && !path.is_empty(), "expected CN:path in use-key argument");
-        return Ok((cn.to_string(), path.to_string()));
+        // The split is only unambiguous while the CN half cannot be a path: a CN may contain ':'
+        // (`system:admin`) but never '/', so a slash means the last colon was inside the key path
+        // (`foo:/tmp/a:b.pem`) and splitting there would load the wrong file.
+        if !cn.contains('/') {
+            return Ok((cn.to_string(), path.to_string()));
+        }
+        ensure!(
+            value.contains(' '),
+            "ambiguous use-key argument: ':' appears in the key path; separate the CN and path with a space"
+        );
     }
 
     // TODO: ' ' is legacy, remove eventually
@@ -162,6 +171,24 @@ mod tests {
     #[test]
     fn test_parse_empty_path_errors() {
         assert!(parse_err("my-cn:").contains("expected CN:path"));
+    }
+
+    #[test]
+    fn test_parse_rejects_colon_in_path() {
+        // `rsplit_once` would read this as CN `foo:/tmp/a` and path `b.pem`, loading the wrong file.
+        assert!(parse_err("foo:/tmp/a:b.pem").contains("ambiguous"));
+    }
+
+    #[test]
+    fn test_parse_legacy_space_separator_allows_colon_in_path() {
+        // The space separator is the documented escape hatch for a key path containing ':'.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a:b.pem");
+        std::fs::write(&path, RSA_PEM).unwrap();
+
+        let parsed = UseKey::parse(&format!("my-cn {}", path.display())).unwrap();
+
+        assert_eq!(parsed.key_cert_cn, "my-cn");
     }
 
     #[test]
