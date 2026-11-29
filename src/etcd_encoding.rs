@@ -119,7 +119,13 @@ pub(crate) async fn decode(data: &[u8]) -> Result<(Vec<u8>, Encoding)> {
 
 pub(crate) async fn encode(data: &[u8], encoding: Encoding) -> Result<Vec<u8>> {
     match encoding {
-        Encoding::Json => Ok(data.to_vec()),
+        // Validate without re-serializing: byte-level details such as key order, number formatting
+        // and whitespace must survive the round trip, but a value that is not JSON at all must not
+        // be written back as if it were.
+        Encoding::Json => {
+            serde_json::from_slice::<Value>(data).context("JSON-encoded etcd value is not valid JSON")?;
+            Ok(data.to_vec())
+        }
         Encoding::Cbor => k8s_cbor::json_to_k8s_cbor_bytes(serde_json::from_slice(data)?).context("converting JSON to CBOR"),
         Encoding::Protobuf => {
             let value: Value = serde_json::from_slice(data)?;
@@ -221,10 +227,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_encode_json_passthrough_non_json() {
-        let raw = b"not-json";
-        let encoded = encode(raw, Encoding::Json).await.unwrap();
-        assert_eq!(encoded, raw);
+    async fn test_encode_json_preserves_original_formatting() {
+        // Passthrough must not re-serialize: key order, spacing and number formatting are part of
+        // the stored value and rewriting them would churn every touched key.
+        let json = br#"{ "kind":"ConfigMap",  "apiVersion":"v1",
+  "metadata":{ "name":"foo" }, "count":2.50 }"#;
+
+        let encoded = encode(json, Encoding::Json).await.unwrap();
+
+        assert_eq!(encoded, json);
+    }
+
+    #[tokio::test]
+    async fn test_encode_json_rejects_non_json() {
+        // A value classified as JSON must at least parse as JSON; passthrough is about preserving
+        // the original bytes, not about accepting arbitrary data.
+        let err = encode(b"not-json", Encoding::Json).await.unwrap_err();
+        assert!(err.to_string().contains("not valid JSON"), "unexpected error: {err}");
     }
 
     #[tokio::test]
