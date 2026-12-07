@@ -496,7 +496,9 @@ fn value_line_parts(line: &str) -> Option<(&str, &str, &str, &str)> {
 /// (`ETCD_STATIC_POD_VERSION`), so the hostname cannot be replaced with a document-wide
 /// `value: "<hostname>"` substitution: a seed hostname like `existing`, `REVISION` or `true`
 /// would be rewritten everywhere. This walks the text instead and only touches the value that
-/// belongs to the matching env item, preserving indentation and quoting.
+/// belongs to the matching env item, preserving indentation and the original quoting style. An
+/// unquoted value is written back quoted, because a hostname such as `true` or `123` would
+/// otherwise deserialize as a YAML bool or number rather than a string.
 fn replace_etcd_name_env_value(pod_yaml: &str, original_hostname: &str, hostname: &str) -> Result<String> {
     let etcd_name_env = format!("NODE_{}_ETCD_NAME", env_var_safe(original_hostname));
 
@@ -519,6 +521,10 @@ fn replace_etcd_name_env_value(pod_yaml: &str, original_hostname: &str, hostname
             if let Some((prefix, quote, value, trailing)) = value_line_parts(content) {
                 expecting_value = false;
                 if value == original_hostname {
+                    // An unquoted scalar would stay unquoted, so a hostname that looks like a YAML
+                    // bool or number (`true`, `123`) would deserialize as a non-string. Hostnames
+                    // contain no `"` or `\`, so quoting the replacement is safe.
+                    let quote = if quote.is_empty() { "\"" } else { quote };
                     out.push_str(prefix);
                     out.push_str(quote);
                     out.push_str(hostname);
@@ -1150,6 +1156,49 @@ spec:
     }
 
     #[test]
+    fn test_fix_etcd_pod_yaml_hostname_quotes_unquoted_etcd_name_value() {
+        let pod_yaml = r#"spec:
+  containers:
+  - name: etcd
+    env:
+    - name: NODE_existing_ETCD_NAME
+      value: existing
+"#;
+
+        let renamed = fix_etcd_pod_yaml_hostname(pod_yaml, "existing", "node2").unwrap();
+
+        assert!(
+            renamed.contains("- name: NODE_node2_ETCD_NAME\n      value: \"node2\""),
+            "an unquoted ETCD_NAME value must be quoted on rewrite: {renamed}"
+        );
+        let pod: Value = serde_yaml::from_str(&renamed).unwrap();
+        assert_eq!(pod.pointer("/spec/containers/0/env/0/value").unwrap().as_str(), Some("node2"));
+    }
+
+    #[test]
+    fn test_fix_etcd_pod_yaml_hostname_quotes_numeric_looking_hostname() {
+        let pod_yaml = r#"spec:
+  containers:
+  - name: etcd
+    env:
+    - name: NODE_existing_ETCD_NAME
+      value: existing
+"#;
+
+        let renamed = fix_etcd_pod_yaml_hostname(pod_yaml, "existing", "123").unwrap();
+
+        assert!(
+            renamed.contains("value: \"123\""),
+            "a name that YAML would read as a number must stay a string: {renamed}"
+        );
+        let pod: Value = serde_yaml::from_str(&renamed).unwrap();
+        assert!(
+            pod.pointer("/spec/containers/0/env/0/value").unwrap().is_string(),
+            "the rewritten EnvVar.value must deserialize as a string"
+        );
+    }
+
+    #[test]
     fn test_fix_etcd_pod_yaml_hostname_errors_when_etcd_name_has_no_value_line() {
         let pod_yaml = r#"env:
 - name: "NODE_existing_ETCD_NAME"
@@ -1355,7 +1404,9 @@ spec:
         let renamed = fix_etcd_pod_yaml_hostname(pod_yaml, "master-1", "node-2").unwrap();
 
         assert!(!renamed.contains("master-1"), "a reference to the old hostname survived: {renamed}");
-        assert!(renamed.contains("- name: NODE_node_2_ETCD_NAME\n  value: node-2\n"));
+        // The original value was unquoted; the rewrite quotes it so a hostname that looks like a
+        // YAML bool or number still loads as a string.
+        assert!(renamed.contains("- name: NODE_node_2_ETCD_NAME\n  value: \"node-2\"\n"));
         assert!(renamed.contains("--target-name=node-2\n"));
     }
 
