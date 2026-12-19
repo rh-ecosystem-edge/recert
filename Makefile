@@ -24,10 +24,10 @@ RHEL9_ORG_ID ?= ""
 REGISTRY_AUTH_FILE ?= $(shell echo $${XDG_RUNTIME_DIR:-/run/user/$$(id -u)})/containers/auth.json
 
 # YAMLLINT_VERSION defines the yamllint version to download from GitHub releases.
-YAMLLINT_VERSION ?= 1.35.1
+YAMLLINT_VERSION ?= 1.38.0
 
 # YQ_VERSION defines the yq version to download from GitHub releases.
-YQ_VERSION ?= v4.45.4
+YQ_VERSION ?= v4.54.3
 
 ## Tool Binaries
 YAMLLINT ?= $(LOCALBIN)/yamllint
