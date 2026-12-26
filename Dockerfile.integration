@@ -10,7 +10,7 @@ RUN cargo build --release --bin recert
 FROM docker.io/library/debian:bookworm
 WORKDIR /app
 
-ARG ETCD_VERSION=v3.5.17
+ARG ETCD_VERSION=v3.5.36
 ARG TARGETARCH
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
